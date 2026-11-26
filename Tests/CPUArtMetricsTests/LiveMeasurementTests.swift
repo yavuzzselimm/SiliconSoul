@@ -63,6 +63,71 @@ struct LiveMeasurementTests {
         #expect(e > p + 0.3, "E \(e) vs P \(p)")
     }
 
+    @Test func frequencyTablesLookLikeThisChip() throws {
+        let tables = try FrequencyTables.read()
+        #expect(!tables.efficiency.isEmpty && !tables.performance.isEmpty)
+        #expect(tables.efficiency == tables.efficiency.sorted())
+        #expect(tables.performance == tables.performance.sorted())
+        // Performance cores always top out higher than efficiency cores.
+        #expect(tables.performance.max()! > tables.efficiency.max()!)
+    }
+
+    /// Background work runs only on E cores, so IOReport must see the E cores
+    /// active at a real E-cluster frequency while the P cores stay mostly idle.
+    @Test func ioreportSeesBackgroundWorkOnEfficiencyCores() throws {
+        let topology = CPUTopology.detect()
+        try #require(topology.provenance.isAvailable && topology.efficiencyCount > 0)
+        let source = IOReportFrequencySource(topology: topology, minimumInterval: 0)
+        var snapshot = MetricSnapshot(sequence: 0, timestamp: 0)
+
+        let result = try withBusyThreads(count: topology.efficiencyCount, qos: .background) {
+            Thread.sleep(forTimeInterval: 0.3)
+            try source.sample(into: &snapshot, now: 0)
+            Thread.sleep(forTimeInterval: 1.0)
+            try source.sample(into: &snapshot, now: 1)
+            return try #require(snapshot.frequency, "\(String(describing: snapshot.provenance[.cpuFrequency]))")
+        }
+
+        for core in topology.cores where core.kind == .efficiency {
+            #expect(result.cores[core.logicalID].activeFraction > 0.8, "cpu\(core.logicalID)")
+        }
+        let eCluster = try #require(result.clusters.first { $0.kind == .efficiency })
+        let mhz = try #require(eCluster.activeMHz)
+        #expect(mhz >= eCluster.minMHz && mhz <= eCluster.maxMHz)
+    }
+
+    /// Two independent kernel interfaces (tick counters and DVFS residency)
+    /// must agree on how busy each core was, and loaded P cores must clock up.
+    @Test func ioreportAgreesWithTickCountersUnderFullLoad() throws {
+        let topology = CPUTopology.detect()
+        try #require(topology.provenance.isAvailable)
+        let ticks = CPULoadSource()
+        let ioreport = IOReportFrequencySource(topology: topology, minimumInterval: 0)
+        var snapshot = MetricSnapshot(sequence: 0, timestamp: 0)
+
+        try withBusyThreads(count: topology.cores.count, qos: .userInitiated) {
+            Thread.sleep(forTimeInterval: 0.3)
+            try ticks.sample(into: &snapshot, now: 0)
+            try ioreport.sample(into: &snapshot, now: 0)
+            Thread.sleep(forTimeInterval: 1.0)
+            try ticks.sample(into: &snapshot, now: 1)
+            try ioreport.sample(into: &snapshot, now: 1)
+        }
+
+        let load = try #require(snapshot.cpu)
+        let freq = try #require(snapshot.frequency)
+        for core in topology.cores {
+            let busy = load.cores[core.logicalID].busy
+            let active = freq.cores[core.logicalID].activeFraction
+            #expect(abs(busy - active) < 0.2, "cpu\(core.logicalID): ticks \(busy) vs IOReport \(active)")
+        }
+        for cluster in freq.clusters where cluster.kind == .performance {
+            let mhz = try #require(cluster.activeMHz)
+            #expect(mhz > cluster.minMHz + 0.5 * (cluster.maxMHz - cluster.minMHz),
+                    "P cluster \(cluster.clusterID) only reached \(mhz) MHz")
+        }
+    }
+
     @Test func selfUsageSeesOwnWork() throws {
         let source = SelfUsageSource()
         var snapshot = MetricSnapshot(sequence: 0, timestamp: 0)
@@ -121,7 +186,6 @@ struct LiveMeasurementTests {
         let latest = try #require(collector.latest())
         #expect(latest.cpu != nil)
         #expect(latest.errors.isEmpty, "errors: \(latest.errors)")
-        #expect(latest.provenance[.cpuFrequency]?.isAvailable == false)
         #expect(latest.provenance[.cpuTemperature]?.isAvailable == false)
     }
 }

@@ -13,11 +13,19 @@ public final class Collector: @unchecked Sendable {
         public var sampleInterval: Double
         /// Seconds between full process scans (more expensive than the rest).
         public var processSampleInterval: Double
+        /// Seconds between IOReport frequency samples (~3 ms of kernel work each).
+        public var frequencySampleInterval: Double
         public var historyCapacity: Int
 
-        public init(sampleInterval: Double = 0.1, processSampleInterval: Double = 1.0, historyCapacity: Int = 600) {
+        public init(
+            sampleInterval: Double = 0.1,
+            processSampleInterval: Double = 1.0,
+            frequencySampleInterval: Double = 0.25,
+            historyCapacity: Int = 600
+        ) {
             self.sampleInterval = min(max(sampleInterval, 0.02), 10)
             self.processSampleInterval = max(processSampleInterval, self.sampleInterval)
+            self.frequencySampleInterval = max(frequencySampleInterval, self.sampleInterval)
             self.historyCapacity = max(historyCapacity, 1)
         }
     }
@@ -35,10 +43,12 @@ public final class Collector: @unchecked Sendable {
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
-        topology = CPUTopology.detect()
+        let topology = CPUTopology.detect()
+        self.topology = topology
         history = Mutex(RingBuffer(capacity: configuration.historyCapacity))
         sources = [
             CPULoadSource(),
+            IOReportFrequencySource(topology: topology, minimumInterval: configuration.frequencySampleInterval),
             MemorySource(),
             LoadAverageSource(),
             ThermalSource(),
@@ -131,7 +141,6 @@ public final class Collector: @unchecked Sendable {
             .coreTopology: topology.provenance,
             .interrupts: .unavailable(reason: "no system-wide interrupt counter is readable without root"),
             .cpuTemperature: .unavailable(reason: "no supported API; only the thermal pressure level is public"),
-            .cpuFrequency: .unavailable(reason: "no public API; IOReport-based source is planned (Phase 2b)"),
         ]
     }
 }

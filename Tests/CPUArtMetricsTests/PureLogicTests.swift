@@ -53,3 +53,45 @@ struct CPULoadMathTests {
         #expect(abs(avg.busy - 0.5) < 1e-9)
     }
 }
+
+struct FrequencyMathTests {
+    @Test func parsesVoltageStateIndex() {
+        #expect(IOReportFrequencySource.voltageIndex("V3P15") == 3)
+        #expect(IOReportFrequencySource.voltageIndex("V12P6") == 12)
+        #expect(IOReportFrequencySource.voltageIndex("IDLE") == nil)
+        #expect(IOReportFrequencySource.voltageIndex("DOWN") == nil)
+        #expect(IOReportFrequencySource.voltageIndex("V") == nil)
+    }
+
+    @Test func detectsTableUnits() throws {
+        // M4 stores kHz, earlier chips store Hz; both must come out in MHz.
+        #expect(try FrequencyTables.megahertz(raw: [1_020_000, 2_592_000]) == [1020, 2592])
+        #expect(try FrequencyTables.megahertz(raw: [600_000_000, 3_228_000_000]) == [600, 3228])
+        #expect(throws: FrequencyError.self) { try FrequencyTables.megahertz(raw: [42, 99]) }
+    }
+
+    @Test func weightsFrequencyByResidency() throws {
+        let table = [1000.0, 2000.0, 3000.0]
+        let totals = try IOReportFrequencySource.summarize(
+            [("DOWN", 100), ("IDLE", 500), ("V0P2", 100), ("V2P0", 300)],
+            table: table
+        )
+        let f = totals.frequency
+        #expect(abs(f.activeFraction - 0.4) < 1e-9)
+        #expect(abs(f.poweredDownFraction - 0.1) < 1e-9)
+        // (100 × 1000 + 300 × 3000) / 400
+        #expect(abs((f.activeMHz ?? 0) - 2500) < 1e-9)
+    }
+
+    @Test func idleCoreHasNoFrequency() throws {
+        let totals = try IOReportFrequencySource.summarize([("IDLE", 1000)], table: [1000])
+        #expect(totals.frequency.activeMHz == nil)
+        #expect(totals.frequency.activeFraction == 0)
+    }
+
+    @Test func rejectsStateBeyondTable() {
+        #expect(throws: FrequencyError.self) {
+            try IOReportFrequencySource.summarize([("V5P0", 10)], table: [1000, 2000])
+        }
+    }
+}

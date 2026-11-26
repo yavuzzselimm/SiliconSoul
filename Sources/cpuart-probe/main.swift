@@ -51,6 +51,7 @@ struct Options {
 func gib(_ bytes: UInt64) -> String { String(format: "%.2f GiB", Double(bytes) / 1_073_741_824) }
 func mib(_ bytes: UInt64) -> String { String(format: "%.1f MiB", Double(bytes) / 1_048_576) }
 func pct(_ fraction: Double) -> String { String(format: "%5.1f", fraction * 100) }
+func mhz(_ value: Double?) -> String { value.map { String(format: "%6.0f", $0) } ?? "     —" }
 func rate(_ value: Double?) -> String {
     guard let value else { return "—" }
     return value >= 10_000 ? String(format: "%.1fk", value / 1000) : String(format: "%.0f", value)
@@ -68,17 +69,28 @@ func render(_ snapshot: MetricSnapshot, topology: CPUTopology, options: Options)
     lines.append("")
 
     if let cpu = snapshot.cpu {
-        lines.append(" core   type  cl   user   sys  nice   busy")
+        let freq = snapshot.frequency
+        lines.append(" core   type  cl   user   sys  nice   busy  │ active  down    MHz")
         for (core, load) in zip(topology.cores, cpu.cores) {
-            lines.append(String(format: " cpu%-2d   %@   %2d  ", core.logicalID, core.kind.rawValue, core.clusterID)
-                + "\(pct(load.user)) \(pct(load.system)) \(pct(load.nice))  \(pct(load.busy))  \(bar(load.busy))")
+            var line = String(format: " cpu%-2d   %@   %2d  ", core.logicalID, core.kind.rawValue, core.clusterID)
+                + "\(pct(load.user)) \(pct(load.system)) \(pct(load.nice))  \(pct(load.busy))  │"
+            if let f = freq?.cores[core.logicalID] {
+                line += " \(pct(f.activeFraction)) \(pct(f.poweredDownFraction)) \(mhz(f.activeMHz))"
+            } else {
+                line += "      —     —      —"
+            }
+            lines.append(line + "  \(bar(load.busy))")
         }
-        lines.append(" total             \(pct(cpu.total.user)) \(pct(cpu.total.system)) \(pct(cpu.total.nice))  \(pct(cpu.total.busy))  \(bar(cpu.total.busy))")
+        lines.append(" total             \(pct(cpu.total.user)) \(pct(cpu.total.system)) \(pct(cpu.total.nice))  \(pct(cpu.total.busy))  │                       \(bar(cpu.total.busy))")
         for cluster in topology.clusterIDs {
             let members = topology.cores.filter { $0.clusterID == cluster }
             let busy = members.map { cpu.cores[$0.logicalID].busy }.reduce(0, +) / Double(members.count)
             let kind = members.first?.kind.rawValue ?? "?"
-            lines.append(" cluster \(cluster) (\(kind)) avg                \(pct(busy))  \(bar(busy))")
+            var line = " cluster \(cluster) (\(kind)) avg                \(pct(busy))  │"
+            if let c = freq?.clusters.first(where: { $0.clusterID == cluster }) {
+                line += String(format: "  %@ MHz  (range %.0f–%.0f)", mhz(c.activeMHz), c.minMHz, c.maxMHz)
+            }
+            lines.append(line)
         }
     } else {
         lines.append(" CPU load: warming up (needs two samples)")

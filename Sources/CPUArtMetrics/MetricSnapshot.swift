@@ -6,6 +6,7 @@ public struct MetricSnapshot: Sendable {
     public let timestamp: Double
 
     public var cpu: CPULoadSample?
+    public var frequency: FrequencySample?
     public var memory: MemorySample?
     public var loadAverage: LoadAverageSample?
     public var thermal: ThermalLevel?
