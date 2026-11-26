@@ -95,3 +95,13 @@ struct FrequencyMathTests {
         }
     }
 }
+
+struct RingBufferSuffixTests {
+    @Test func suffixReturnsNewestInOrder() {
+        var buffer = RingBuffer<Int>(capacity: 4)
+        (1...6).forEach { buffer.append($0) }
+        #expect(buffer.suffix(2) == [5, 6])
+        #expect(buffer.suffix(10) == [3, 4, 5, 6])
+        #expect(buffer.suffix(0).isEmpty)
+    }
+}

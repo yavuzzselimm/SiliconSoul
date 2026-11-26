@@ -16,13 +16,21 @@ public final class Collector: @unchecked Sendable {
         /// Seconds between IOReport frequency samples (~3 ms of kernel work each).
         public var frequencySampleInterval: Double
         public var historyCapacity: Int
+        /// IOReport frequency source (private API).
+        public var frequencyEnabled: Bool
+        /// Per-process scan for thread and context-switch counts.
+        public var processScanEnabled: Bool
 
         public init(
             sampleInterval: Double = 0.1,
             processSampleInterval: Double = 1.0,
-            frequencySampleInterval: Double = 0.25,
-            historyCapacity: Int = 600
+            frequencySampleInterval: Double = 0.5,
+            historyCapacity: Int = 600,
+            frequencyEnabled: Bool = true,
+            processScanEnabled: Bool = true
         ) {
+            self.frequencyEnabled = frequencyEnabled
+            self.processScanEnabled = processScanEnabled
             self.sampleInterval = min(max(sampleInterval, 0.02), 10)
             self.processSampleInterval = max(processSampleInterval, self.sampleInterval)
             self.frequencySampleInterval = max(frequencySampleInterval, self.sampleInterval)
@@ -46,15 +54,16 @@ public final class Collector: @unchecked Sendable {
         let topology = CPUTopology.detect()
         self.topology = topology
         history = Mutex(RingBuffer(capacity: configuration.historyCapacity))
-        sources = [
-            CPULoadSource(),
-            IOReportFrequencySource(topology: topology, minimumInterval: configuration.frequencySampleInterval),
-            MemorySource(),
-            LoadAverageSource(),
-            ThermalSource(),
-            ProcessActivitySource(minimumInterval: configuration.processSampleInterval),
-            SelfUsageSource(),
-        ]
+        var sources: [any MetricSource] = [CPULoadSource()]
+        if configuration.frequencyEnabled {
+            sources.append(IOReportFrequencySource(topology: topology, minimumInterval: configuration.frequencySampleInterval))
+        }
+        sources += [MemorySource(), LoadAverageSource(), ThermalSource()]
+        if configuration.processScanEnabled {
+            sources.append(ProcessActivitySource(minimumInterval: configuration.processSampleInterval))
+        }
+        sources.append(SelfUsageSource())
+        self.sources = sources
     }
 
     /// Starts the sampling thread. A collector runs once; make a new one to restart.
@@ -65,7 +74,10 @@ public final class Collector: @unchecked Sendable {
 
         let thread = Thread { [self] in runLoop() }
         thread.name = "cpuart.collector"
-        thread.qualityOfService = .utility
+        // Highest QoS on purpose: at .utility the sampler was starved whenever every
+        // core was busy, so the picture froze exactly when the machine was busiest.
+        // Its work is tiny (~1–2 % of one core), so it costs others almost nothing.
+        thread.qualityOfService = .userInteractive
         thread.start()
     }
 
@@ -87,7 +99,11 @@ public final class Collector: @unchecked Sendable {
 
     /// Snapshots newer than `sequence`, oldest first.
     public func snapshots(after sequence: UInt64) -> [MetricSnapshot] {
-        history.withLock { $0.filter { $0.sequence > sequence } }
+        history.withLock { buffer in
+            // Sequences are consecutive, so only the newest few need to be looked at.
+            guard let newest = buffer.last?.sequence, newest > sequence else { return [] }
+            return buffer.suffix(Int(min(newest - sequence, UInt64(buffer.count))))
+        }
     }
 
     /// Takes one sample on the calling thread. Only valid before start().
@@ -137,10 +153,19 @@ public final class Collector: @unchecked Sendable {
     }
 
     private func baseProvenance() -> [MetricID: Provenance] {
-        [
+        var base: [MetricID: Provenance] = [
             .coreTopology: topology.provenance,
             .interrupts: .unavailable(reason: "no system-wide interrupt counter is readable without root"),
             .cpuTemperature: .unavailable(reason: "no supported API; only the thermal pressure level is public"),
         ]
+        if !configuration.frequencyEnabled {
+            base[.cpuFrequency] = .unavailable(reason: "disabled in configuration")
+        }
+        if !configuration.processScanEnabled {
+            for id in [MetricID.processCount, .threadCount, .contextSwitches] {
+                base[id] = .unavailable(reason: "disabled in configuration")
+            }
+        }
+        return base
     }
 }

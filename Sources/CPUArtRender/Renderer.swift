@@ -2,7 +2,6 @@ import CPUArtMetrics
 import CPUArtSignals
 import Foundation
 import Metal
-import MetalPerformanceShaders
 
 public enum RendererError: Error, CustomStringConvertible {
     case noDevice
@@ -19,7 +18,7 @@ public enum RendererError: Error, CustomStringConvertible {
 /// Draws one SignalFrame per call. Each frame:
 ///   1. compute: move particles
 ///   2. canvas (HDR, persistent): fade a little, then add links, core strands, particles
-///   3. bloom: downscale + blur the canvas
+///   3. bloom: downsample the canvas to half size, then a separable Gaussian blur
 ///   4. composite: tone-map canvas + bloom into the target
 public final class Renderer {
     public struct Configuration: Sendable {
@@ -41,16 +40,17 @@ public final class Renderer {
     private let linkPipeline: MTLRenderPipelineState
     private let particlePipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
+    private let downsamplePipeline: MTLRenderPipelineState
+    private let blurPipeline: MTLRenderPipelineState
     private let updatePipeline: MTLComputePipelineState
     private let particles: MTLBuffer
     private let sampler: MTLSamplerState
-    private let scaler: MPSImageBilinearScale
-    private let blur: MPSImageGaussianBlur
 
     private let layout: CoreLayout
     private let pairs: [SIMD2<UInt32>]
     private var canvas: MTLTexture?
     private var bloomSmall: MTLTexture?
+    private var bloomTemp: MTLTexture?
     private var bloomBlurred: MTLTexture?
     private var canvasNeedsClear = true
     private var phases: [Double]
@@ -105,10 +105,12 @@ public final class Renderer {
         linkPipeline = try pipeline("linkVertex", "lineFragment", format: canvasFormat, blending: additive)
         particlePipeline = try pipeline("particleVertex", "particleFragment", format: canvasFormat, blending: additive)
         compositePipeline = try pipeline("fullscreenVertex", "compositeFragment", format: outputPixelFormat, blending: nil)
+        downsamplePipeline = try pipeline("fullscreenVertex", "downsampleFragment", format: canvasFormat, blending: nil)
+        blurPipeline = try pipeline("fullscreenVertex", "blurFragment", format: canvasFormat, blending: nil)
         updatePipeline = try device.makeComputePipelineState(function: try function("updateParticles"))
 
         // 32 bytes per particle, matching `struct Particle`. Zeroed = "expired", so all respawn on the first frame.
-        guard let particles = device.makeBuffer(length: configuration.maxParticles * 32, options: .storageModePrivate) else {
+        guard let particles = device.makeBuffer(length: max(configuration.maxParticles, 1) * 32, options: .storageModePrivate) else {
             throw RendererError.resource("particle buffer")
         }
         self.particles = particles
@@ -122,9 +124,6 @@ public final class Renderer {
             throw RendererError.resource("sampler")
         }
         self.sampler = sampler
-        scaler = MPSImageBilinearScale(device: device)
-        blur = MPSImageGaussianBlur(device: device, sigma: 6)
-        blur.edgeMode = .clamp
     }
 
     /// Resting vertical position of a core's strands, in clip space (-1 bottom … 1 top).
@@ -135,7 +134,7 @@ public final class Renderer {
     /// Encodes everything for one frame into `commandBuffer`, ending with a draw into `target`.
     public func encode(frame: SignalFrame, target: MTLTexture, commandBuffer: MTLCommandBuffer) {
         guard prepareTextures(width: target.width, height: target.height),
-              let canvas, let bloomSmall, let bloomBlurred
+              let canvas, let bloomSmall, let bloomTemp, let bloomBlurred
         else { return }
 
         advancePhases(frame)
@@ -146,7 +145,7 @@ public final class Renderer {
         let pairs = self.pairs.isEmpty ? [SIMD2<UInt32>(0, 0)] : self.pairs
 
         // 1. particles
-        if let compute = commandBuffer.makeComputeCommandEncoder() {
+        if configuration.maxParticles > 0, let compute = commandBuffer.makeComputeCommandEncoder() {
             compute.setComputePipelineState(updatePipeline)
             compute.setBuffer(particles, offset: 0, index: 0)
             compute.setBytes(&globals, length: MemoryLayout<GlobalUniforms>.stride, index: 1)
@@ -183,15 +182,19 @@ public final class Renderer {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: configuration.segments * 2,
                                    instanceCount: frame.cores.count * configuration.strandsPerCore)
 
-            encoder.setRenderPipelineState(particlePipeline)
-            encoder.setVertexBuffer(particles, offset: 0, index: 2)
-            encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: configuration.maxParticles)
+            if configuration.maxParticles > 0 {
+                encoder.setRenderPipelineState(particlePipeline)
+                encoder.setVertexBuffer(particles, offset: 0, index: 2)
+                encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: configuration.maxParticles)
+            }
             encoder.endEncoding()
         }
 
-        // 3. bloom
-        scaler.encode(commandBuffer: commandBuffer, sourceTexture: canvas, destinationTexture: bloomSmall)
-        blur.encode(commandBuffer: commandBuffer, sourceTexture: bloomSmall, destinationTexture: bloomBlurred)
+        // 3. bloom. Hand-written passes into textures allocated once: MPS's blur
+        //    allocated temporary textures every frame and was 40 % of our CPU time.
+        fullscreenPass(commandBuffer, pipeline: downsamplePipeline, source: canvas, target: bloomSmall, direction: nil)
+        fullscreenPass(commandBuffer, pipeline: blurPipeline, source: bloomSmall, target: bloomTemp, direction: SIMD2(1, 0))
+        fullscreenPass(commandBuffer, pipeline: blurPipeline, source: bloomTemp, target: bloomBlurred, direction: SIMD2(0, 1))
 
         // 4. composite
         let output = MTLRenderPassDescriptor()
@@ -207,6 +210,21 @@ public final class Renderer {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
         }
+    }
+
+    private func fullscreenPass(_ commandBuffer: MTLCommandBuffer, pipeline: MTLRenderPipelineState,
+                                source: MTLTexture, target: MTLTexture, direction: SIMD2<Float>?) {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentTexture(source, index: 0)
+        encoder.setFragmentSamplerState(sampler, index: 0)
+        if var direction { encoder.setFragmentBytes(&direction, length: MemoryLayout<SIMD2<Float>>.stride, index: 0) }
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
     }
 
     /// Phases are integrated here (not computed as time × speed) so a change
@@ -278,9 +296,11 @@ public final class Renderer {
             return device.makeTexture(descriptor: descriptor)
         }
         canvas = texture(width, height, usage: [.renderTarget, .shaderRead])
-        bloomSmall = texture(max(width / 2, 1), max(height / 2, 1), usage: [.shaderRead, .shaderWrite])
-        bloomBlurred = texture(max(width / 2, 1), max(height / 2, 1), usage: [.shaderRead, .shaderWrite])
+        let halfWidth = max(width / 2, 1), halfHeight = max(height / 2, 1)
+        bloomSmall = texture(halfWidth, halfHeight, usage: [.renderTarget, .shaderRead])
+        bloomTemp = texture(halfWidth, halfHeight, usage: [.renderTarget, .shaderRead])
+        bloomBlurred = texture(halfWidth, halfHeight, usage: [.renderTarget, .shaderRead])
         canvasNeedsClear = true
-        return canvas != nil && bloomSmall != nil && bloomBlurred != nil
+        return canvas != nil && bloomSmall != nil && bloomTemp != nil && bloomBlurred != nil
     }
 }

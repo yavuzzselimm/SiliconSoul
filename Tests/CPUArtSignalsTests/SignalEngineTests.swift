@@ -202,3 +202,40 @@ struct SpikeNoiseTests {
         #expect(highest == 0)
     }
 }
+
+struct FrameRatePolicyTests {
+    private func frame(load: Double, seconds: Double) throws -> SignalFrame {
+        let topology = CPUTopology(brand: "t", cores: [.init(logicalID: 0, kind: .performance, clusterID: 0)], provenance: .measured(source: "t"))
+        let engine = try SignalEngine(topology: topology)
+        var t = 0.0
+        var frame = engine.advance(to: 0)
+        while t < seconds {
+            t += 0.1
+            engine.ingest(SignalInput(timestamp: t, coreBusy: [load]))
+            frame = engine.advance(to: t)
+        }
+        return frame
+    }
+
+    @Test func slowsDownOnlyAfterSustainedCalm() throws {
+        let calm = try frame(load: 0, seconds: 1)
+        var policy = FrameRatePolicy(active: 60, calm: 30)
+        #expect(policy.update(frame: calm, now: 0) == 60)
+        #expect(policy.update(frame: calm, now: 2.9) == 60)
+        #expect(policy.update(frame: calm, now: 3.1) == 30)
+    }
+
+    @Test func speedsUpImmediatelyUnderLoad() throws {
+        let calm = try frame(load: 0, seconds: 1)
+        let busy = try frame(load: 1, seconds: 3)
+        var policy = FrameRatePolicy(active: 60, calm: 30)
+        _ = policy.update(frame: calm, now: 0)
+        _ = policy.update(frame: calm, now: 5)
+        #expect(policy.current == 30)
+        #expect(policy.update(frame: busy, now: 5.1) == 60)
+    }
+
+    @Test func calmRateNeverExceedsActiveRate() {
+        #expect(FrameRatePolicy(active: 24, calm: 30).calm == 24)
+    }
+}

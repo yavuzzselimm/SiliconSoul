@@ -1,5 +1,6 @@
 import CPUArtMetrics
 import CPUArtSignals
+import CPUArtTestSupport
 import Foundation
 import Metal
 import Testing
@@ -60,6 +61,11 @@ struct GPULayoutTests {
 struct RenderingTests {
     /// Renders `seconds` of frames at 60 FPS with every core held at `load`.
     private func render(load: Double, seconds: Double = 2) throws -> OffscreenRenderer {
+        // Rendering keeps a CPU thread busy; don't let it overlap tests that measure CPU load.
+        try withExclusiveCPU { try renderUnlocked(load: load, seconds: seconds) }
+    }
+
+    private func renderUnlocked(load: Double, seconds: Double) throws -> OffscreenRenderer {
         let topology = testTopology()
         let engine = try SignalEngine(topology: topology)
         let offscreen = try OffscreenRenderer(topology: topology, width: 320, height: 200)
@@ -118,5 +124,26 @@ struct ScriptedSourceTests {
         }
         #expect(lastA?.cores.map(\.load) == lastB?.cores.map(\.load))
         #expect(lastA?.seed == lastB?.seed)
+    }
+}
+
+@Suite(.serialized)
+struct RendererConfigurationTests {
+    @Test func zeroParticlesStillRenders() throws {
+        try withExclusiveCPU { try zeroParticles() }
+    }
+
+    private func zeroParticles() throws {
+        var configuration = Renderer.Configuration()
+        configuration.maxParticles = 0
+        let topology = CPUTopology(brand: "t", cores: [.init(logicalID: 0, kind: .performance, clusterID: 0)], provenance: .measured(source: "t"))
+        let engine = try SignalEngine(topology: topology)
+        let offscreen = try OffscreenRenderer(topology: topology, width: 160, height: 100, configuration: configuration)
+        for index in 0..<60 {
+            let t = Double(index) / 60
+            if index % 6 == 0 { engine.ingest(SignalInput(timestamp: t, coreBusy: [1])) }
+            offscreen.render(engine.advance(to: t))
+        }
+        #expect(offscreen.meanBrightness() > 0.02, "the strands are still drawn")
     }
 }

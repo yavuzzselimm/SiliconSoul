@@ -21,6 +21,12 @@ public struct RingBuffer<Element>: Sequence {
         count == 0 ? nil : storage[(nextIndex - 1 + capacity) % capacity]
     }
 
+    /// The newest `n` elements, oldest first. Costs O(n), not O(count).
+    public func suffix(_ n: Int) -> [Element] {
+        let n = Swift.max(0, Swift.min(n, count))
+        return (0..<n).compactMap { storage[(nextIndex - n + $0 + capacity) % capacity] }
+    }
+
     /// Oldest first.
     public func makeIterator() -> AnyIterator<Element> {
         let start = (nextIndex - count + capacity) % capacity

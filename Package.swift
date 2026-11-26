@@ -17,19 +17,24 @@ let package = Package(
         .target(
             name: "CPUArtRender",
             dependencies: ["CPUArtMetrics", "CPUArtSignals"],
-            linkerSettings: [
-                .linkedFramework("Metal"),
-                .linkedFramework("MetalPerformanceShaders"),
-            ]
+            linkerSettings: [.linkedFramework("Metal")]
+        ),
+        .target(
+            name: "CPUArtConfig",
+            dependencies: ["CPUArtMetrics", "CPUArtRender"]
         ),
         .executableTarget(
             name: "cpuart",
-            dependencies: ["CPUArtMetrics", "CPUArtSignals", "CPUArtRender"],
+            dependencies: ["CPUArtMetrics", "CPUArtSignals", "CPUArtRender", "CPUArtConfig"],
             linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("MetalKit")]
         ),
         .executableTarget(
             name: "cpuart-probe",
             dependencies: ["CPUArtMetrics"]
+        ),
+        .executableTarget(
+            name: "cpuart-bench",
+            dependencies: ["CPUArtMetrics", "CPUArtSignals", "CPUArtRender"]
         ),
         .executableTarget(
             name: "cpuart-signals",
@@ -50,6 +55,10 @@ let package = Package(
         .testTarget(
             name: "CPUArtRenderTests",
             dependencies: ["CPUArtRender", "CPUArtSignals", "CPUArtMetrics", "CPUArtTestSupport"]
+        ),
+        .testTarget(
+            name: "CPUArtConfigTests",
+            dependencies: ["CPUArtConfig"]
         ),
     ]
 )

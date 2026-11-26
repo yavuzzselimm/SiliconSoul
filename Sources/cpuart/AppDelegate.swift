@@ -1,17 +1,25 @@
 import AppKit
+import CPUArtConfig
 import CPUArtMetrics
 import CPUArtSignals
+import IOKit.pwr_mgt
 import MetalKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let options: AppOptions
+    private let demo: Bool
+    private let configuration: ArtConfiguration
+    private let warnings: [String]
     private var window: NSWindow?
+    private var view: ArtView?
     private var viewDelegate: ArtViewDelegate?
     private var liveSource: LiveFrameSource?
+    private var displayAssertion: IOPMAssertionID?
 
-    init(options: AppOptions) {
-        self.options = options
+    init(demo: Bool, configuration: ArtConfiguration, warnings: [String]) {
+        self.demo = demo
+        self.configuration = configuration
+        self.warnings = warnings
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -25,20 +33,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let view = ArtView(frame: NSRect(origin: .zero, size: frame.size), device: device)
         view.colorPixelFormat = .bgra8Unorm_srgb
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = configuration.framesPerSecond
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        self.view = view
 
         do {
             let source: FrameSource
-            if options.demo {
+            if demo {
                 source = try ScriptedFrameSource(topology: CPUTopology.detect())
             } else {
-                let live = try LiveFrameSource(configuration: options.collectorConfiguration)
+                let live = try LiveFrameSource(configuration: configuration.collector)
                 live.start()
                 liveSource = live
                 source = live
             }
-            viewDelegate = try ArtViewDelegate(view: view, source: source)
+            viewDelegate = try ArtViewDelegate(
+                view: view, source: source, renderer: configuration.renderer,
+                frameRate: FrameRatePolicy(
+                    active: configuration.framesPerSecond,
+                    calm: configuration.adaptiveFrameRate ? configuration.calmFramesPerSecond : configuration.framesPerSecond
+                ),
+                showStatus: configuration.showStatusLine,
+                startupNotice: warnings.isEmpty ? nil : "config: \(warnings.count) warning(s), see terminal"
+            )
         } catch {
             fatalStartup("Could not start: \(error)")
         }
@@ -46,23 +63,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = options.demo ? "CPU ART — synthetic demo" : "CPU ART"
+        window.title = demo ? "CPU ART — synthetic demo" : "CPU ART"
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = .black
         window.collectionBehavior = [.fullScreenPrimary]
         window.contentView = view
+        window.acceptsMouseMovedEvents = true
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         self.window = window
+
+        // Nothing to look at → nothing to draw. Measurements keep running so
+        // the picture is current when the window comes back.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window else { return }
+                self.view?.isPaused = !window.occlusionState.contains(.visible)
+            }
+        }
+
+        if configuration.keepDisplayAwake { keepDisplayAwake() }
         NSApp.activate()
+        if configuration.startFullscreen { window.toggleFullScreen(nil) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         liveSource?.stop()
+        if let displayAssertion { IOPMAssertionRelease(displayAssertion) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func keepDisplayAwake() {
+        var id: IOPMAssertionID = 0
+        let result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "CPU ART is on display" as CFString,
+            &id
+        )
+        if result == kIOReturnSuccess {
+            displayAssertion = id
+        } else {
+            FileHandle.standardError.write(Data("cpuart: warning: could not keep the display awake (\(result))\n".utf8))
+        }
+    }
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()

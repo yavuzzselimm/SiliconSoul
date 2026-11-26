@@ -270,6 +270,32 @@ fragment float4 fadeFragment(FullscreenOut in [[stage_in]], constant Globals& g 
     return float4(0.0, 0.0, 0.0, g.fade);
 }
 
+// Half-size copy of the canvas: four bilinear taps average a 4×4 block.
+fragment float4 downsampleFragment(FullscreenOut in [[stage_in]],
+                                   texture2d<float> source [[texture(0)]],
+                                   sampler s [[sampler(0)]]) {
+    float2 texel = 1.0 / float2(source.get_width(), source.get_height());
+    float3 c = source.sample(s, in.uv + texel * float2(-1, -1)).rgb
+             + source.sample(s, in.uv + texel * float2( 1, -1)).rgb
+             + source.sample(s, in.uv + texel * float2(-1,  1)).rgb
+             + source.sample(s, in.uv + texel * float2( 1,  1)).rgb;
+    return float4(c * 0.25, 1.0);
+}
+
+// One direction of a separable 9-tap Gaussian, taps spread 1.6 texels apart.
+fragment float4 blurFragment(FullscreenOut in [[stage_in]],
+                             texture2d<float> source [[texture(0)]],
+                             sampler s [[sampler(0)]],
+                             constant float2& direction [[buffer(0)]]) {
+    const float weights[5] = { 0.2270270270, 0.1945945946, 0.1216216216, 0.0540540541, 0.0162162162 };
+    float2 step = direction * 1.6 / float2(source.get_width(), source.get_height());
+    float3 c = source.sample(s, in.uv).rgb * weights[0];
+    for (int i = 1; i < 5; i++) {
+        c += (source.sample(s, in.uv + step * float(i)).rgb + source.sample(s, in.uv - step * float(i)).rgb) * weights[i];
+    }
+    return float4(c, 1.0);
+}
+
 fragment float4 compositeFragment(FullscreenOut in [[stage_in]],
                                   texture2d<float> canvas [[texture(0)]],
                                   texture2d<float> bloom [[texture(1)]],
