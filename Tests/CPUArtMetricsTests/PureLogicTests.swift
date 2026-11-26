@@ -1,0 +1,55 @@
+import Testing
+@testable import CPUArtMetrics
+
+struct RingBufferTests {
+    @Test func keepsInsertionOrderBeforeFull() {
+        var buffer = RingBuffer<Int>(capacity: 4)
+        [1, 2, 3].forEach { buffer.append($0) }
+        #expect(Array(buffer) == [1, 2, 3])
+        #expect(buffer.last == 3)
+        #expect(buffer.count == 3)
+    }
+
+    @Test func dropsOldestWhenFull() {
+        var buffer = RingBuffer<Int>(capacity: 3)
+        (1...7).forEach { buffer.append($0) }
+        #expect(Array(buffer) == [5, 6, 7])
+        #expect(buffer.last == 7)
+        #expect(buffer.count == 3)
+    }
+
+    @Test func emptyBufferHasNoLast() {
+        let buffer = RingBuffer<Int>(capacity: 2)
+        #expect(buffer.last == nil)
+        #expect(Array(buffer).isEmpty)
+    }
+}
+
+struct CPULoadMathTests {
+    // Tick array order: user, system, idle, nice.
+
+    @Test func fractionsComeFromTickDeltas() {
+        let load = CPULoadSource.load(from: [100, 50, 1000, 0], to: [130, 60, 1060, 0])
+        #expect(abs(load.user - 0.3) < 1e-9)
+        #expect(abs(load.system - 0.1) < 1e-9)
+        #expect(abs(load.idle - 0.6) < 1e-9)
+        #expect(abs(load.busy - 0.4) < 1e-9)
+    }
+
+    @Test func handlesCounterWraparound() {
+        let load = CPULoadSource.load(from: [UInt32.max - 9, 0, 0, 0], to: [10, 0, 0, 20])
+        #expect(abs(load.user - 0.5) < 1e-9)
+        #expect(abs(load.nice - 0.5) < 1e-9)
+    }
+
+    @Test func noElapsedTicksMeansIdle() {
+        #expect(CPULoadSource.load(from: [5, 5, 5, 5], to: [5, 5, 5, 5]) == .idleCore)
+    }
+
+    @Test func averageIsMeanOfCores() {
+        let a = CoreLoad(user: 1, system: 0, nice: 0, idle: 0)
+        let b = CoreLoad.idleCore
+        let avg = CPULoadSource.average([a, b])
+        #expect(abs(avg.busy - 0.5) < 1e-9)
+    }
+}
