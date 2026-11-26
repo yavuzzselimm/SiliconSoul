@@ -13,12 +13,24 @@ public struct CPUTopology: Sendable {
         public let logicalID: Int
         public let kind: CoreKind
         public let clusterID: Int
+
+        public init(logicalID: Int, kind: CoreKind, clusterID: Int) {
+            self.logicalID = logicalID
+            self.kind = kind
+            self.clusterID = clusterID
+        }
     }
 
     public let brand: String
     /// Indexed by logical CPU id, the same order host_processor_info reports.
     public let cores: [Core]
     public let provenance: Provenance
+
+    public init(brand: String, cores: [Core], provenance: Provenance) {
+        self.brand = brand
+        self.cores = cores
+        self.provenance = provenance
+    }
 
     public var efficiencyCount: Int { cores.filter { $0.kind == .efficiency }.count }
     public var performanceCount: Int { cores.filter { $0.kind == .performance }.count }
