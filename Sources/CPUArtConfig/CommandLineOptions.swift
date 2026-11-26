@@ -121,9 +121,11 @@ public struct CommandLineOptions: Equatable, Sendable {
                 options.snapshotWidth = parts[0]
                 options.snapshotHeight = parts[1]
             default:
-                // macOS may pass -NSDocumentRevisionsDebugMode YES etc. when launched from Xcode.
+                // macOS may pass -NSDocumentRevisionsDebugMode YES (Xcode) or -psn_… (Finder).
                 if argument.hasPrefix("-NS") {
                     index += 1
+                } else if argument.hasPrefix("-psn_") {
+                    // single-token process serial number; nothing to skip
                 } else {
                     throw ParseError.unknown(argument)
                 }

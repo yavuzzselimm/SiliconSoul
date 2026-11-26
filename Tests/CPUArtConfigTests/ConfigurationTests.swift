@@ -110,3 +110,11 @@ struct CommandLineTests {
         #expect(throws: (any Error).self) { try options.resolveConfiguration() }
     }
 }
+
+struct LaunchArgumentTests {
+    @Test func finderAndXcodeArgumentsAreIgnored() throws {
+        let options = try CommandLineOptions.parse(["cpuart", "-psn_0_12345", "-NSDocumentRevisionsDebugMode", "YES"])
+        #expect(options.action == .run)
+        #expect(options.overrides.isEmpty)
+    }
+}
