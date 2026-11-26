@@ -127,6 +127,11 @@ public final class Renderer {
         blur.edgeMode = .clamp
     }
 
+    /// Resting vertical position of a core's strands, in clip space (-1 bottom … 1 top).
+    public func baseY(ofCore core: Int) -> Float {
+        layout.baseY[core]
+    }
+
     /// Encodes everything for one frame into `commandBuffer`, ending with a draw into `target`.
     public func encode(frame: SignalFrame, target: MTLTexture, commandBuffer: MTLCommandBuffer) {
         guard prepareTextures(width: target.width, height: target.height),

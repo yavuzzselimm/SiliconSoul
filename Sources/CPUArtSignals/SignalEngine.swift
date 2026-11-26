@@ -20,8 +20,10 @@ public final class SignalEngine {
         public var frequencyHalfLife = 0.3
         public var shapeHalfLife = 0.5
         public var slowHalfLife = 1.5
-        /// A per-sample load jump above this starts a spike.
-        public var spikeThreshold = 0.15
+        /// Load rising this far above the core's recent average starts a spike.
+        public var spikeThreshold = 0.3
+        /// Samples that make up "recent" for spike detection (≈1 s at 10 Hz).
+        public var spikeWindow = 10
         public var spikeHalfLife = 0.6
         /// Energy rises quickly under load and calms slowly when idle.
         public var energyRiseHalfLife = 1.5
@@ -46,7 +48,6 @@ public final class SignalEngine {
 
     // Per core
     private var histories: [RingBuffer<Double>]
-    private var previousBusy: [Double]?
     private var load: [CriticallyDampedSpring]
     private var frequency: [CriticallyDampedSpring]
     private var frequencyTarget: [Double]
@@ -135,16 +136,18 @@ public final class SignalEngine {
 
         for core in 0..<coreCount {
             let busy = clamp(input.coreBusy[core], 0, 1)
+            // A spike is a departure from this core's recent behaviour, not just a
+            // noisy step: real 100 ms samples jitter by ±0.2 even on an idle Mac.
+            let recentSamples = Array(histories[core]).suffix(configuration.spikeWindow)
+            if !recentSamples.isEmpty {
+                let jump = busy - mean(recentSamples)
+                if jump > configuration.spikeThreshold {
+                    spikes[core] = max(spikes[core], min(1, jump / 0.6))
+                }
+            }
             histories[core].append(busy)
             loadTarget[core] = busy
             systemShareTarget[core] = clamp(input.coreSystemShare[core], 0, 1)
-
-            if let previousBusy {
-                let jump = busy - previousBusy[core]
-                if jump > configuration.spikeThreshold {
-                    spikes[core] = max(spikes[core], min(1, jump / 0.5))
-                }
-            }
 
             let history = Array(histories[core])
             let recent = history.suffix(configuration.statisticsWindow)
@@ -156,7 +159,6 @@ public final class SignalEngine {
             harmonicsTarget[core] = analysis.shape
             complexityTarget[core] = analysis.complexity
         }
-        previousBusy = input.coreBusy.map { clamp($0, 0, 1) }
 
         availability.frequency = input.coreFrequency != nil
         if let frequencies = input.coreFrequency {

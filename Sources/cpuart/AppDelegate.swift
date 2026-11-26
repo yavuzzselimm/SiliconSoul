@@ -1,11 +1,18 @@
 import AppKit
 import CPUArtMetrics
+import CPUArtSignals
 import MetalKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let options: AppOptions
     private var window: NSWindow?
     private var viewDelegate: ArtViewDelegate?
+    private var liveSource: LiveFrameSource?
+
+    init(options: AppOptions) {
+        self.options = options
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
@@ -22,15 +29,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
         do {
-            viewDelegate = try ArtViewDelegate(view: view, topology: CPUTopology.detect())
+            let source: FrameSource
+            if options.demo {
+                source = try ScriptedFrameSource(topology: CPUTopology.detect())
+            } else {
+                let live = try LiveFrameSource(configuration: options.collectorConfiguration)
+                live.start()
+                liveSource = live
+                source = live
+            }
+            viewDelegate = try ArtViewDelegate(view: view, source: source)
         } catch {
-            fatalStartup("Could not start the renderer: \(error)")
+            fatalStartup("Could not start: \(error)")
         }
         view.delegate = viewDelegate
 
         let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "CPU ART"
+        window.title = options.demo ? "CPU ART — synthetic demo" : "CPU ART"
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = .black
@@ -40,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeFirstResponder(view)
         self.window = window
         NSApp.activate()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        liveSource?.stop()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

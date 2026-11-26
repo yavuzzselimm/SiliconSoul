@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import CPUArtMetrics
+import CPUArtTestSupport
 
 /// These tests read the real machine and create real CPU load to prove the
 /// numbers react to it. Serialized so one test's load doesn't leak into another.
@@ -133,9 +134,12 @@ struct LiveMeasurementTests {
         var snapshot = MetricSnapshot(sequence: 0, timestamp: 0)
         try source.sample(into: &snapshot, now: monotonicSeconds())
 
-        let end = monotonicSeconds() + 0.5
-        var x: UInt64 = 0
-        while monotonicSeconds() < end { x &+= 1 }
+        let x = withExclusiveCPU {
+            let end = monotonicSeconds() + 0.5
+            var x: UInt64 = 0
+            while monotonicSeconds() < end { x &+= 1 }
+            return x
+        }
         try source.sample(into: &snapshot, now: monotonicSeconds())
 
         let usage = try #require(snapshot.selfUsage)
@@ -188,30 +192,4 @@ struct LiveMeasurementTests {
         #expect(latest.errors.isEmpty, "errors: \(latest.errors)")
         #expect(latest.provenance[.cpuTemperature]?.isAvailable == false)
     }
-}
-
-private final class StopFlag: Sendable {
-    let value = Atomic<Bool>(false)
-}
-
-/// Runs `body` while `count` threads spin at the given QoS, then stops and joins them.
-private func withBusyThreads<T>(count: Int, qos: QualityOfService, _ body: () throws -> T) rethrows -> T {
-    let flag = StopFlag()
-    let group = DispatchGroup()
-    for _ in 0..<count {
-        group.enter()
-        let thread = Thread {
-            var x: UInt64 = 0
-            while !flag.value.load(ordering: .relaxed) { x &+= 1 }
-            _ = x
-            group.leave()
-        }
-        thread.qualityOfService = qos
-        thread.start()
-    }
-    defer {
-        flag.value.store(true, ordering: .relaxed)
-        group.wait()
-    }
-    return try body()
 }

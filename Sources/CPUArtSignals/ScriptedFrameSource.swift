@@ -26,7 +26,7 @@ public final class ScriptedFrameSource {
     public let engine: SignalEngine
     public let sampleInterval = 0.1
 
-    private let topology: CPUTopology
+    public let topology: CPUTopology
     private let efficiency: [Int]
     private let firstPerformance: [Int]
     private let otherPerformance: [Int]

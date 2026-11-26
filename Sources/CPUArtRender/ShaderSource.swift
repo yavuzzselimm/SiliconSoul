@@ -105,7 +105,8 @@ float wave(constant CoreParams& c, float u, float phase) {
 float2 curvePoint(constant CoreParams& c, float strandOffset, float u, constant Globals& g) {
     float spread = 0.05 + c.volatility * 2.0;
     float phase = c.phase + strandOffset * spread;
-    float amplitude = (0.012 + 0.21 * c.load) * (1.0 - 0.1 * abs(strandOffset));
+    // sqrt: light and moderate load still visibly moves; brightness (not shape) keeps idle dark.
+    float amplitude = (0.012 + 0.2 * sqrt(c.load)) * (1.0 - 0.1 * abs(strandOffset));
     float x = mix(-1.08, 1.08, u);
     float warp = g.energy * 0.06 * sin(u * 3.1 + g.drift + c.phase * 0.3);
     float y = c.baseY + amplitude * wave(c, u, phase) + warp + strandOffset * 0.003;

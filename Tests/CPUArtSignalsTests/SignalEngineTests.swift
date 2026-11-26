@@ -158,3 +158,47 @@ struct SlowSignalStartTests {
         #expect(frame.cores[0].load == 0, "load still rises from darkness")
     }
 }
+
+struct StatusLineTests {
+    private func frame(dataAge: Double) throws -> SignalFrame {
+        let topology = CPUTopology(brand: "Test CPU", cores: [.init(logicalID: 0, kind: .performance, clusterID: 0)], provenance: .measured(source: "t"))
+        var frame = try SignalEngine(topology: topology).advance(to: 0)
+        frame.dataAge = dataAge
+        return frame
+    }
+
+    private let topology = CPUTopology(brand: "Test CPU", cores: [.init(logicalID: 0, kind: .performance, clusterID: 0)], provenance: .measured(source: "t"))
+
+    @Test func syntheticSourceIsAnnounced() throws {
+        let text = StatusLine.make(frame: try frame(dataAge: 0), snapshot: nil, topology: topology,
+                                   synthetic: true, fps: 60, sceneName: "idle")
+        #expect(text.hasPrefix("SYNTHETIC DEMO"))
+        #expect(text.contains("scene: idle"))
+    }
+
+    @Test func liveSourceNamesTheMachineAndMissingData() throws {
+        let text = StatusLine.make(frame: try frame(dataAge: 0.05), snapshot: nil, topology: topology, synthetic: false, fps: 60)
+        #expect(text.hasPrefix("LIVE · Test CPU"))
+        #expect(text.contains("freq n/a"))
+    }
+
+    @Test func staleDataIsCalledOut() throws {
+        let text = StatusLine.make(frame: try frame(dataAge: 5), snapshot: nil, topology: topology, synthetic: false, fps: 60)
+        #expect(text.contains("no new data for 5 s"))
+    }
+}
+
+struct SpikeNoiseTests {
+    @Test func everydayJitterDoesNotSpark() throws {
+        let topology = CPUTopology(brand: "t", cores: [.init(logicalID: 0, kind: .efficiency, clusterID: 0)], provenance: .measured(source: "t"))
+        let engine = try SignalEngine(topology: topology)
+        var highest: Float = 0
+        for index in 0..<100 {
+            let t = Double(index) / 10
+            // Typical idle core: hops between 5 % and 25 % from one 100 ms sample to the next.
+            engine.ingest(SignalInput(timestamp: t, coreBusy: [index % 2 == 0 ? 0.05 : 0.25]))
+            highest = max(highest, engine.advance(to: t).cores[0].spike)
+        }
+        #expect(highest == 0)
+    }
+}

@@ -35,9 +35,13 @@ let package = Package(
             name: "cpuart-signals",
             dependencies: ["CPUArtMetrics", "CPUArtSignals"]
         ),
+        .target(
+            name: "CPUArtTestSupport",
+            path: "Tests/CPUArtTestSupport"
+        ),
         .testTarget(
             name: "CPUArtMetricsTests",
-            dependencies: ["CPUArtMetrics"]
+            dependencies: ["CPUArtMetrics", "CPUArtTestSupport"]
         ),
         .testTarget(
             name: "CPUArtSignalsTests",
@@ -45,7 +49,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CPUArtRenderTests",
-            dependencies: ["CPUArtRender", "CPUArtSignals", "CPUArtMetrics"]
+            dependencies: ["CPUArtRender", "CPUArtSignals", "CPUArtMetrics", "CPUArtTestSupport"]
         ),
     ]
 )

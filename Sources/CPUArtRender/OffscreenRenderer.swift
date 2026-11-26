@@ -52,12 +52,29 @@ public final class OffscreenRenderer {
 
     /// Mean brightness of the last frame, 0…1.
     public func meanBrightness() -> Double {
+        meanBrightness(rows: 0..<height)
+    }
+
+    /// Mean brightness of a horizontal band of pixel rows (row 0 is the top), 0…1.
+    public func meanBrightness(rows: Range<Int>) -> Double {
+        let rows = rows.clamped(to: 0..<height)
+        guard !rows.isEmpty else { return 0 }
         let bytes = pixels()
         var sum = 0.0
-        for index in stride(from: 0, to: bytes.count, by: 4) {
-            sum += (Double(bytes[index]) + Double(bytes[index + 1]) + Double(bytes[index + 2])) / 3
+        for row in rows {
+            for index in stride(from: row * width * 4, to: (row + 1) * width * 4, by: 4) {
+                sum += (Double(bytes[index]) + Double(bytes[index + 1]) + Double(bytes[index + 2])) / 3
+            }
         }
-        return sum / Double(width * height) / 255
+        return sum / Double(width * rows.count) / 255
+    }
+
+    /// Pixel rows covering the given cores' strands (from their resting positions).
+    public func rows(forCores cores: [Int]) -> Range<Int> {
+        let ys = cores.map { renderer.baseY(ofCore: $0) }
+        guard let top = ys.max(), let bottom = ys.min() else { return 0..<0 }
+        func row(_ y: Float) -> Int { Int((1 - Double(y)) / 2 * Double(height)) }
+        return max(0, row(top + 0.05))..<min(height, row(bottom - 0.05))
     }
 
     public func writePNG(to url: URL) throws {
