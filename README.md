@@ -1,8 +1,8 @@
-# CPU ART
+# SiliconSoul
 
 **Turning processor activity into digital art.**
 
-CPU ART watches your Mac's processor and turns what it measures into a
+SiliconSoul watches your Mac's processor and turns what it measures into a
 continuously evolving, abstract picture: thin luminous strands, flowing
 waveforms, drifting particles. It is not a monitoring dashboard: there are no
 bars or percentages in the picture. But it is also not a screensaver
@@ -24,11 +24,8 @@ one performance cluster (cyan) is saturated.*
 ## Requirements
 
 - A Mac with **Apple Silicon**. Developed and tested on an M4 Pro with macOS 26.
-  Intel Macs are not tested: the app should still run, but core types and
-  CPU frequency will show as unavailable.
 - **macOS 15** or later.
-- **Swift 6** toolchain: install Xcode, or the Command Line Tools
-  (`xcode-select --install`). Developed with Swift 6.2.3 and Xcode installed.
+- **Swift 6** toolchain: Xcode, or the Command Line Tools (`xcode-select --install`).
 
 There are no third-party dependencies. The shaders are compiled at runtime,
 so no separate Metal build step is needed.
@@ -36,14 +33,12 @@ so no separate Metal build step is needed.
 ## Install and run
 
 ```sh
-git clone <this repository> cpu-art
-cd cpu-art
+git clone https://github.com/yavuzzselimm/SiliconSoul.git
+cd SiliconSoul
 swift run -c release cpuart
 ```
 
-The first build takes a few seconds on recent Apple Silicon (about 10 s on an
-M4 Pro). A window opens, black at first; lines appear as the measurements
-come in.
+A window opens, black at first; lines appear as the measurements come in.
 
 ### As a regular Mac app
 
@@ -52,10 +47,8 @@ scripts/make-app.sh
 open "dist/CPU ART.app"
 ```
 
-This builds `dist/CPU ART.app`. Its icon is rendered by CPU ART itself. You
-can drag the app into `/Applications` and start it from the Dock. It is
-ad-hoc signed: it runs on the Mac that built it, but it is not meant for
-distribution.
+This builds `dist/CPU ART.app`, whose icon is rendered by the app itself.
+Drag it into `/Applications` to start it from the Dock.
 
 ### Keys
 
@@ -69,21 +62,35 @@ distribution.
 In fullscreen, the cursor hides after 2 s and the status line after 3 s
 without mouse movement; both come back when the mouse moves.
 
-### Try it
+## Try it
 
-Watch the picture react while you load the machine from a terminal:
+`scripts/stress.py` loads the CPU in patterns that are easy to recognise in
+the picture. It runs one process per core and needs only Python 3.
 
 ```sh
-# 4 background processes: macOS runs them only on efficiency cores,
-# so only the violet band at the top lights up
-for i in 1 2 3 4; do taskpolicy -b yes > /dev/null & done
+python3 scripts/stress.py                              # rolling wave across all cores, 30 s
+python3 scripts/stress.py --pattern pulse --period 2   # all cores on/off together: link arcs appear
+python3 scripts/stress.py --pattern burst -w 6         # random bursts: orange spikes
+python3 scripts/stress.py --background -w 4            # background QoS: only the efficiency cores light up
+python3 scripts/stress.py --pattern steady -d 0        # every core at 100% until Ctrl-C
+```
 
-# stop them, then watch the picture calm down over ~10 s
-pkill -x yes
+| Pattern | What it does |
+|---|---|
+| `steady` | every worker at 100% |
+| `wave` | a sine wave rolling across the workers (default) |
+| `pulse` | all workers switch on and off together |
+| `burst` | random short bursts |
+| `ramp` | load rises slowly from 0 to 100% |
 
-# every core busy: dense, fast, maximum-frequency strands
-for i in $(seq 12); do yes > /dev/null & done
-pkill -x yes
+Stop it with Ctrl-C. After the load stops, watch the picture calm down over
+about ten seconds.
+
+Without Python, plain `yes` works too:
+
+```sh
+for i in $(seq $(sysctl -n hw.ncpu)); do yes > /dev/null & done   # every core busy
+pkill -x yes                                                     # stop
 ```
 
 ### Demo mode
@@ -117,8 +124,8 @@ clamped) instead of being silently ignored.
 | Key | Default | Meaning |
 |---|---|---|
 | `sampleInterval` | `0.1` | seconds between metric samples (0.02–10) |
-| `frequencyEnabled` | `true` | use the IOReport frequency source |
-| `frequencySampleInterval` | `0.5` | seconds between frequency samples (~4 ms each) |
+| `frequencyEnabled` | `true` | measure per-core frequency |
+| `frequencySampleInterval` | `0.5` | seconds between frequency samples |
 | `processScanEnabled` | `true` | scan processes for threads / context switches |
 | `processSampleInterval` | `1.0` | seconds between process scans |
 | `framesPerSecond` | `60` | frame rate while the machine is active (15–120) |
@@ -143,17 +150,16 @@ Render the picture headless to a PNG:
 
 ```sh
 # live: records your machine for 20 s in real time, then saves the last frame
-swift run -c release cpuart --snapshot ~/Desktop/cpu-art.png --seconds 20
+swift run -c release cpuart --snapshot ~/Desktop/siliconsoul.png --seconds 20
 
-# demo: fast, deterministic
+# demo: fast and deterministic
 swift run -c release cpuart --demo --snapshot demo.png --seconds 31 --size 2400x1500
 ```
 
 ## What is measured, and what is not
 
-macOS exposes some processor information publicly, some only through private
-interfaces, and some not at all. CPU ART never fills a gap with invented
-numbers. Every value carries one of three labels:
+SiliconSoul never fills a gap with invented numbers. Every value carries one
+of three labels:
 
 | Signal | Source | Label |
 |---|---|---|
@@ -164,13 +170,13 @@ numbers. Every value carries one of three labels:
 | Load average | `getloadavg` | **measured** |
 | Thermal pressure (nominal … critical) | `ProcessInfo.thermalState` | **measured** |
 | Process count | `proc_listallpids` | **measured** |
-| This app's own CPU use | `getrusage` | **measured** |
-| CPU frequency per core | IOReport DVFS residency × power-manager frequency table (private API) | **derived** |
-| Threads, context switches | sum over the processes macOS lets a normal user read (about 2/3 of them) | **derived, partial** |
-| CPU temperature in °C | no supported API | **unavailable** |
-| System-wide interrupt counts | not readable without root | **unavailable** |
+| The app's own CPU use | `getrusage` | **measured** |
+| CPU frequency per core | IOReport DVFS state residency × the power manager's frequency table | **derived** |
+| Threads, context switches | summed over the processes a normal user can read | **derived, partial** |
+| CPU temperature in °C | — | **unavailable** |
+| System-wide interrupt counts | — | **unavailable** |
 
-Run the probe to see the raw numbers next to Activity Monitor:
+To see the raw numbers next to Activity Monitor:
 
 ```sh
 swift run -c release cpuart-probe
@@ -181,8 +187,8 @@ swift run -c release cpuart-probe
 ```
 collector thread (10 Hz)          signal engine (per frame)              Metal renderer (30–60 fps)
 ──────────────────────────        ───────────────────────────            ─────────────────────────────
-per-core ticks, memory,     ──▶   springs smooth 10 Hz steps      ──▶    12 core ribbons
-IOReport, load, thermal,          FFT of each core's last 6.4 s          particles in a curl-noise field
+per-core ticks, memory,     ──▶   springs smooth 10 Hz steps      ──▶    one ribbon per core
+frequency, load, thermal,         FFT of each core's last 6.4 s          particles in a curl-noise field
 processes                         spikes, volatility, energy             link arcs, phosphor trails, bloom
                                   core-to-core correlation
 ```
@@ -192,13 +198,13 @@ processes                         spikes, volatility, energy             link ar
 | One ribbon per core, stacked by cluster | core topology |
 | Ribbon colour: violet / cyan / blue | efficiency cores / first P cluster / second P cluster |
 | Amplitude and brightness | that core's load |
-| Shape of the wave | the **FFT spectrum** of that core's recent load: steady load → a calm sine; bursty load → jagged, many harmonics |
+| Shape of the wave | the **FFT spectrum** of that core's recent load: steady load gives a calm sine, bursty load gives a jagged wave with many harmonics |
 | How many waves fit across, how fast they travel | that core's frequency within its cluster's range |
 | Strands fanning apart | volatility (standard deviation of recent load) |
 | Orange flash | load jumping well above that core's recent average |
 | Whiter tint | share of time spent in the kernel |
 | A ribbon vanishing completely | the core is power-gated |
-| Arcs between ribbons | cores that are busy *together*, twice as strong when their load rises and falls in step |
+| Arcs between ribbons | cores that are busy *together*; twice as strong when their load rises and falls in step |
 | Particles | born on active ribbons; their number follows memory use, their speed follows paging traffic and context switches |
 | Length of the light trails, bending of the whole picture | "energy": rises within seconds under load, calms over ~10 s |
 | Warm tone | thermal pressure |
@@ -210,31 +216,32 @@ measurements, so each session composes differently.
 
 ## The observer effect
 
-Drawing the picture uses CPU, and that use shows up in the measurements. CPU
-ART measures its own cost and shows it in the status line. On an M4 Pro
+Drawing the picture uses CPU, and that use shows up in the measurements. The
+app measures its own cost and shows it in the status line. On an M4 Pro
 (release build, default window size):
 
 | | CPU, % of one core |
 |---|---|
-| idle machine (adaptive 30 fps) | ~7.8 % |
-| active machine (60 fps) | ~10 % |
-| of which: collector / signal engine / our render encoding | ~1.4 % / 0.1 % / 1 % |
+| idle machine (adaptive 30 fps) | ~7.8% |
+| active machine (60 fps) | ~10% |
+| of which: collector / signal engine / render encoding | ~1.4% / 0.1% / 1% |
 
-The remainder is the system's per-frame cost of presenting a window. Across 12
-cores, the idle figure is about 0.65 % of the machine. Measure it yourself:
+The remainder is the system's per-frame cost of presenting a window. Spread
+over all cores, the idle figure is well under 1% of the machine. Measure it
+yourself:
 
 ```sh
 swift run -c release cpuart-bench
 ```
 
-The collector thread runs at the highest QoS on purpose. At a lower priority
+The collector thread runs at the highest QoS on purpose: at a lower priority
 it was starved when every core was busy, which froze the picture exactly when
 the machine was busiest.
 
 ## Development
 
 ```sh
-swift test                              # full suite, ~15 s plus build time
+swift test                              # full test suite
 swift run -c release cpuart-probe       # raw metrics, for checking against Activity Monitor
 swift run -c release cpuart-signals     # the signal engine's output as text, with waveform previews
 swift run -c release cpuart-bench       # CPU cost of each part
@@ -246,7 +253,7 @@ the efficiency-core band more than the performance bands.
 
 | Module | Responsibility |
 |---|---|
-| `CPUArtMetrics` | metric sources, provenance, the collector thread |
+| `CPUArtMetrics` | metric sources, provenance labels, the collector thread |
 | `CPUArtSignals` | smoothing, FFT, correlation, the signal engine, frame sources |
 | `CPUArtRender` | Metal shaders and renderer, offscreen snapshots |
 | `CPUArtConfig` | config file and command-line flags |
@@ -254,13 +261,14 @@ the efficiency-core band more than the performance bands.
 
 ## Troubleshooting
 
-- **Status line says `freq n/a`.** The IOReport frequency source could not
-  start (private API missing or changed on this macOS version). Everything
-  else works; the waves then use their last known frequency.
-- **`ctx partial 459/689`.** This is expected. Without root, macOS only lets
-  a process read task information for the user's own processes.
-- **`no new data for N s` in the status line.** The collector stopped
-  delivering samples, so the picture is frozen on old data. Restart the app.
-- **Nothing appears at first.** CPU ART starts from black on purpose: lines
-  rise from darkness within the first second as data arrives. On a very
-  quiet Mac the picture stays dark; that is the point.
+- **Status line says `freq n/a`.** The frequency source could not start on
+  this macOS version. Everything else keeps working; the waves use their last
+  known frequency.
+- **`ctx partial 459/689`.** Expected: macOS only lets a normal user read
+  task information for their own processes, so thread and context-switch
+  figures cover those.
+- **`no new data for N s`.** The collector stopped delivering samples and the
+  picture is frozen on old data. Restart the app.
+- **Nothing appears at first.** The picture starts from black on purpose and
+  lines rise as data arrives. On a very quiet Mac it stays dark; that is the
+  point.
